@@ -2,7 +2,7 @@
 PhishDetect - evaluate.py
 CS 455 - Spring 2026
 
-Automatically selects 20 evaluation emails (11 phishing, 9 legitimate)
+Evaluates 30 held-out emails (15 phishing, 15 legitimate)
 from evaluation_emails.csv and runs them through the trained model.
 Outputs a results table you can copy into your report.
 """

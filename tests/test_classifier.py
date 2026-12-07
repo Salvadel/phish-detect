@@ -6,7 +6,7 @@ Basic unit tests for the PhishDetect classifier.
 Tests cover feature extraction correctness and model prediction.
 
 Must be run with Pytest from the project root directory:
-    pytest tests/test-classifier.py
+    pytest tests/test_classifier.py
 """
 
 import os
@@ -130,6 +130,13 @@ class TestSignalDetection:
         email = "Hi, attached are the meeting notes. Let me know if you have questions."
         signals = get_signals(email)
         assert signals == ["No strong signals detected"]
+
+
+    def test_signals_match_extract_features_tld(self):
+        """Non-TLD substring like '/topics' should not trigger suspicious TLD signal."""
+        email = "Visit https://example.com/topics for updates."
+        assert extract_features(email)[3] == 0
+        assert "Suspicious top-level domain detected in URL" not in get_signals(email)
 
 
 # MODEL INTEGRATION TESTS ---------------------------------------------------------

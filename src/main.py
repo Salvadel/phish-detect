@@ -14,14 +14,14 @@ import joblib
 MODEL_PATH = os.path.join(os.path.dirname(__file__), "..", "models", "phishdetect_calibrated.pkl")
 
 # FEATURE EXTRACTION ------------------------------------------------------------------------
-# Must match exactly what train.py uses, same features, same order
+# Single source of truth imported by train.py, calibration.py, evaluate.py, and tests.
 
 URGENCY_KEYWORDS = [
     "urgent", "immediately", "suspended", "verify", "expire",
     "act now", "limited time", "account locked", "unusual activity",
-    "confirm your", "click here", "update your", "validate", "asap", 
-    "last chance", "within 24 hours", "final notice", "required action", 
-    "attention required"
+    "confirm your", "click here", "update your", "validate", "asap",
+    "last chance", "within 24 hours", "final notice", "required action",
+    "attention required",
 ]
 
 CREDENTIAL_KEYWORDS = [
@@ -29,8 +29,8 @@ CREDENTIAL_KEYWORDS = [
     "social security", "bank account", "credit card", "ssn", "pin",
     "account number", "security question", "verification code",
     "otp", "one-time password", "2fa", "two-factor authentication",
-    "security code", "cvv", "card number", "routing number", 
-    "account details"
+    "security code", "cvv", "card number", "routing number",
+    "account details",
 ]
 
 THREAT_KEYWORDS = [
@@ -38,30 +38,45 @@ THREAT_KEYWORDS = [
     "disabled", "unauthorized", "fraud", "violation", "suspend",
     "restrict", "compromised", "breach", "data leak", "identity theft",
     "account closure", "legal consequences", "report to authorities",
-    "blocked", "deactivated", "penalty", "fine", "prosecution"
+    "blocked", "deactivated", "penalty", "fine", "prosecution",
 ]
 
 SUSPICIOUS_TLDS = [".xyz", ".top", ".club", ".info", ".online", ".site", ".tk", ".ru", ".cn", ".pw", ".gq", ".ml", ".cf"]
 
+_URL_RE = re.compile(r'http[s]?://\S+')
+_SENDER_DOMAIN_RE = re.compile(r'[\w\s]+<[^>]+@(?!gmail\.com|yahoo\.com|outlook\.com|hotmail\.com)[^>]+>')
+_IP_URL_RE = re.compile(r'http[s]?://(?:\d{1,3}\.){3}\d{1,3}')
+
+
+def _has_keyword(text_lower: str, keywords: list[str]) -> bool:
+    return any(
+        re.search(rf'\b{re.escape(kw)}\b' if " " not in kw else re.escape(kw), text_lower)
+        for kw in keywords
+    )
+
+
+def _has_suspicious_tld(urls: list[str]) -> bool:
+    return any(url.endswith(tld) or f"{tld}/" in url for url in urls for tld in SUSPICIOUS_TLDS)
+
+
 def extract_features(text):
     """
-    Converts raw email text into a 8-feature numeric vector.
-    Must stay in sync with train.py at all times.
+    Converts raw email text into an 8-feature numeric vector.
     """
     if not isinstance(text, str):
         text = ""
 
     text_lower = text.lower()
-    urls = [url.strip() for url in re.findall(r'http[s]?://\S+', text_lower)]
+    urls = [url.strip() for url in _URL_RE.findall(text_lower)]
 
-    has_urgency         = int(any(re.search(rf'\b{re.escape(kw)}\b' if " " not in kw else re.escape(kw), text_lower) for kw in URGENCY_KEYWORDS))
-    has_credentials     = int(any(re.search(rf'\b{re.escape(kw)}\b' if " " not in kw else re.escape(kw), text_lower) for kw in CREDENTIAL_KEYWORDS))
-    url_count           = len(urls)
-    has_suspicious_tld = int(any(url.endswith(tld) or f"{tld}/" in url for url in urls for tld in SUSPICIOUS_TLDS))
-    has_custom_domain_sender = int(bool(re.search(r'[\w\s]+<[^>]+@(?!gmail\.com|yahoo\.com|outlook\.com|hotmail\.com)[^>]+>', text_lower ))) 
-    has_ip_url          = int(bool(re.search(r'http[s]?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}', text_lower)))
-    exclamation_count   = min(text.count("!"), 3)
-    has_threats         = int(any(re.search(rf'\b{re.escape(kw)}\b' if " " not in kw else re.escape(kw), text_lower) for kw in THREAT_KEYWORDS))
+    has_urgency = int(_has_keyword(text_lower, URGENCY_KEYWORDS))
+    has_credentials = int(_has_keyword(text_lower, CREDENTIAL_KEYWORDS))
+    url_count = len(urls)
+    has_suspicious_tld = int(_has_suspicious_tld(urls))
+    has_custom_domain_sender = int(bool(_SENDER_DOMAIN_RE.search(text_lower)))
+    has_ip_url = int(bool(_IP_URL_RE.search(text_lower)))
+    exclamation_count = min(text.count("!"), 3)
+    has_threats = int(_has_keyword(text_lower, THREAT_KEYWORDS))
 
     return [
         has_urgency,
@@ -74,33 +89,38 @@ def extract_features(text):
         has_threats,
     ]
 
+
 def get_signals(text):
     """
     Returns a human-readable list of signals detected in the email.
-    Used to explain the verdict to the user.
+    Uses the same matching rules as extract_features().
     """
+    if not isinstance(text, str):
+        text = ""
+
     text_lower = text.lower()
-    urls = re.findall(r'http[s]?://\S+', text_lower)
+    urls = [url.strip() for url in _URL_RE.findall(text_lower)]
     signals = []
 
-    if any(kw in text_lower for kw in URGENCY_KEYWORDS):
+    if _has_keyword(text_lower, URGENCY_KEYWORDS):
         signals.append("Urgency keywords detected")
-    if any(kw in text_lower for kw in CREDENTIAL_KEYWORDS):
+    if _has_keyword(text_lower, CREDENTIAL_KEYWORDS):
         signals.append("Credential-related keywords detected")
     if len(urls) > 0:
         signals.append(f"URLs found in body: {len(urls)}")
-    if any(tld in url for url in urls for tld in SUSPICIOUS_TLDS):
+    if _has_suspicious_tld(urls):
         signals.append("Suspicious top-level domain detected in URL")
-    if re.search(r'[\w\s]+<[^>]+@(?!.*(?:gmail|yahoo|outlook|hotmail))[^>]+>', text_lower):
+    if _SENDER_DOMAIN_RE.search(text_lower):
         signals.append("Sender domain mismatch detected")
-    if re.search(r'http[s]?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}', text_lower):
+    if _IP_URL_RE.search(text_lower):
         signals.append("Raw IP address used in URL")
     if text.count("!") > 1:
         signals.append(f"High exclamation mark count: {text.count('!')}")
-    if any(kw in text_lower for kw in THREAT_KEYWORDS):
+    if _has_keyword(text_lower, THREAT_KEYWORDS):
         signals.append("Threat language detected")
 
     return signals if signals else ["No strong signals detected"]
+
 
 def get_verdict(confidence):
     """Returns verdict string based on confidence threshold."""
@@ -111,10 +131,12 @@ def get_verdict(confidence):
     else:
         return "UNCERTAIN"
 
+
 def print_banner():
     print("\n" + "=" * 50)
     print("  PhishDetect - Phishing Email Classifier")
     print("=" * 50)
+
 
 def get_email_input():
     """Prompts user to paste email content, reads until END sentinel."""
@@ -131,14 +153,12 @@ def get_email_input():
             break
     return "\n".join(lines)
 
-# MAIN PROGRAM ------------------------------------------------------------------
 
 def main():
     print_banner()
 
-    # Load trained model
     if not os.path.exists(MODEL_PATH):
-        print("\n[ERROR] Model not found. Run python src/train.py first.")
+        print("\n[ERROR] Model not found. Run python src/train.py and python src/calibration.py first.")
         return
 
     model = joblib.load(MODEL_PATH)
@@ -150,14 +170,12 @@ def main():
             print("\n[!] No input detected. Please paste an email.")
             continue
 
-        # Extract features and predict
-        features  = extract_features(email_text)
-        proba     = model.predict_proba([features])[0]
-        confidence = proba[1]  # probability of being phishing
-        verdict   = get_verdict(confidence)
-        signals   = get_signals(email_text)
+        features = extract_features(email_text)
+        proba = model.predict_proba([features])[0]
+        confidence = proba[1]
+        verdict = get_verdict(confidence)
+        signals = get_signals(email_text)
 
-        # Display results
         print("\n" + "─" * 50)
         print("  ANALYSIS RESULTS")
         print("─" * 50)
@@ -180,12 +198,12 @@ def main():
 
         print("\n" + "─" * 50)
 
-        # Ask to run again
         print("\nAnalyze another email? (y/n): ", end="")
         again = input().strip().lower()
         if again != "y":
             print("\nExiting PhishDetect. Stay safe!\n")
             break
+
 
 if __name__ == "__main__":
     main()
